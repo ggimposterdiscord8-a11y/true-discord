@@ -7,6 +7,11 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
+using TrueDiscord.Diagnostics;
+using System.Collections.Generic;
+using System.Linq;
+using System.IO;
+using System.Text;
 using Microsoft.Web.WebView2.Wpf;
 using Microsoft.Win32;
 using WF = System.Windows.Forms;
@@ -23,6 +28,7 @@ namespace TrueDiscord {
     readonly WF.NotifyIcon tray = new WF.NotifyIcon();
     readonly DispatcherTimer timer = new DispatcherTimer();
     readonly Stopwatch focused = new Stopwatch();
+    readonly DiagnosticsService diagnostics = new DiagnosticsService();
     WinEvent hook; bool initStarted, mediaUsed, paused;
     public bool Exiting;
 
@@ -67,14 +73,17 @@ namespace TrueDiscord {
 
     async System.Threading.Tasks.Task Init() {
       if (initStarted) return; initStarted = true;
+      diagnostics.InitializationStarted();
       try {
         var env = await CoreWebView2Environment.CreateAsync(null, System.IO.Path.Combine(Settings.Dir, "Profile"));
         await web.EnsureCoreWebView2Async(env);
+        diagnostics.InitializationCompleted();
       } catch (WebView2RuntimeNotFoundException) {
+        diagnostics.InitializationFailed();
         initStarted = false;
         Ask("Microsoft WebView2 Runtime is missing. Install it, then restart.", "Open Microsoft download page", () => Open("https://developer.microsoft.com/microsoft-edge/webview2/"));
         return;
-      } catch (Exception ex) { initStarted = false; Ask("WebView2 failed: " + ex.Message, "Retry", async () => await Init()); return; }
+      } catch (Exception ex) { diagnostics.InitializationFailed(); initStarted = false; Ask("WebView2 failed: " + ex.Message, "Retry", async () => await Init()); return; }
       var c = web.CoreWebView2;
       c.PermissionRequested += (a, e) => {
         if (e.PermissionKind != CoreWebView2PermissionKind.Microphone && e.PermissionKind != CoreWebView2PermissionKind.Camera) return;
@@ -82,8 +91,8 @@ namespace TrueDiscord {
         e.State = ok ? CoreWebView2PermissionState.Allow : CoreWebView2PermissionState.Deny;
         e.SavesInProfile = false; mediaUsed |= ok;
       };
-      c.NavigationStarting += (a, e) => mediaUsed = false;
-      c.NavigationCompleted += (a, e) => { if (!e.IsSuccess) Ask("Page did not load: " + e.WebErrorStatus, "Retry", Reload); };
+      c.NavigationStarting += (a, e) => { mediaUsed = false; diagnostics.NavigationStarted(); };
+      c.NavigationCompleted += (a, e) => { diagnostics.NavigationCompleted(e.IsSuccess); if (!e.IsSuccess) Ask("Page did not load: " + e.WebErrorStatus, "Retry", Reload); };
       c.ProcessFailed += (a, e) => Ask("A browser process failed.", "Reload", Reload);
       c.NewWindowRequested += (a, e) => {
         if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var u) && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "discord.com") { e.Handled = true; Open(u.AbsoluteUri); }
@@ -124,9 +133,12 @@ namespace TrueDiscord {
     }
     void Notify(string text) => tray.ShowBalloonTip(3000, "True Discord", text, WF.ToolTipIcon.Info);
     public void Restore() {
+      bool restoring = !IsVisible || WindowState == WindowState.Minimized || web.CoreWebView2?.IsSuspended == true;
+      if (restoring) diagnostics.RestoreStarted();
       Show(); if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
       if (web.CoreWebView2?.IsSuspended == true) web.CoreWebView2.Resume();
       web.Visibility = Visibility.Visible; Activate();
+      if (restoring) diagnostics.RestoreCompleted();
     }
     void SetEco(bool eco) { s.EcoSuspend = eco; s.Save(); if (!IsVisible) { Restore(); ToTray(); } }
     void Quit() { Exiting = true; tray.Dispose(); web.Dispose(); Application.Current.Shutdown(); }
@@ -151,15 +163,30 @@ namespace TrueDiscord {
 
     async void Diagnostics() {
       var c = web.CoreWebView2;
-      string mode = !IsVisible ? "Tray" : IsActive ? "Active" : "Background", state = c?.IsSuspended == true ? "suspended" : "running";
-      var me = Process.GetCurrentProcess(); me.Refresh();
-      var all = new System.Collections.Generic.List<Process> { me };
-      if (c != null) foreach (var i in c.Environment.GetProcessInfos()) try { all.Add(Process.GetProcessById(i.ProcessId)); } catch (ArgumentException) { }
-      double Cpu() { double t = 0; foreach (var x in all) try { x.Refresh(); t += x.TotalProcessorTime.TotalMilliseconds; } catch (Exception) { } return t; }
-      var before = Cpu(); var sw = Stopwatch.StartNew(); await System.Threading.Tasks.Task.Delay(1000);
-      var cpu = (Cpu() - before) / sw.Elapsed.TotalMilliseconds / Environment.ProcessorCount * 100;
-      long total = 0; foreach (var x in all) try { total += x.PrivateMemorySize64; } catch (Exception) { }
-      MessageBox.Show($"Mode: {mode}\nWebView: {state}\nNative private memory: {me.PrivateMemorySize64 >> 20} MB\nAll processes: {total >> 20} MB\nCPU (1 s sample): {cpu:F1}%", "Diagnostics");
+      string mode = !IsVisible ? "Tray" : IsActive ? "Active" : "Background";
+      var ids = new List<int> { Process.GetCurrentProcess().Id };
+      if (c != null) {
+        try { ids.AddRange(c.Environment.GetProcessInfos().Select(info => info.ProcessId)); }
+        catch (Exception) { /* WebView2 may be shutting down while diagnostics are requested. */ }
+      }
+
+      try {
+        var snapshot = await diagnostics.CaptureAsync(ids, mode, c?.IsSuspended == true);
+        string report = snapshot.ToReport();
+        var answer = MessageBox.Show(report + "\nSave this local performance report?", "True Discord Diagnostics", MessageBoxButton.YesNo, MessageBoxImage.Information);
+        if (answer == MessageBoxResult.Yes) {
+          var dialog = new SaveFileDialog {
+            Title = "Save True Discord diagnostics",
+            Filter = "Text report (*.txt)|*.txt",
+            FileName = "TrueDiscord-diagnostics-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".txt",
+            AddExtension = true,
+            DefaultExt = ".txt"
+          };
+          if (dialog.ShowDialog(this) == true) File.WriteAllText(dialog.FileName, report, Encoding.UTF8);
+        }
+      } catch (Exception ex) {
+        MessageBox.Show("Diagnostics could not be collected: " + ex.Message, "True Discord Diagnostics", MessageBoxButton.OK, MessageBoxImage.Warning);
+      }
     }
   }
 }
