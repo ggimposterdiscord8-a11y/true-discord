@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net48</TargetFramework><LangVersion>9</LangVersion></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\TrueDiscord\Metrics.cs" />
+    <Compile Include="..\..\src\TrueDiscord\Log.cs" />
+    <Compile Include="..\..\src\TrueDiscord\Settings.cs" />
+    <None Include="..\..\assets\app-icon\app.ico" Link="app.ico" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

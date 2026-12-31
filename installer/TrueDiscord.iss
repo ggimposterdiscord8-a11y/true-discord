@@ -1,7 +1,8 @@
 [Setup]
 AppId=TrueDiscordUnofficial
-AppName=True Discord
-AppVersion=0.1.0
+AppName=TRUE DISCORD
+UninstallDisplayIcon={app}\TrueDiscord.exe
+AppVersion=0.2.0
 DefaultDirName={autopf}\True Discord
 DefaultGroupName=True Discord
 ArchitecturesAllowed=x64
@@ -14,8 +15,8 @@ Name: desktop; Description: "Desktop shortcut"; Flags: unchecked
 [Files]
 Source: "..\publish\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 [Icons]
-Name: "{group}\True Discord"; Filename: "{app}\TrueDiscord.exe"
-Name: "{autodesktop}\True Discord"; Filename: "{app}\TrueDiscord.exe"; Tasks: desktop
+Name: "{group}\TRUE DISCORD"; Filename: "{app}\TrueDiscord.exe"
+Name: "{autodesktop}\TRUE DISCORD"; Filename: "{app}\TrueDiscord.exe"; Tasks: desktop
 [Code]
 function InitializeSetup: Boolean;
 var v: String;
